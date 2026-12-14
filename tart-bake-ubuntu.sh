@@ -187,15 +187,17 @@ inject_ssh_key() {
 # except for the values we explicitly interpolate first.
 provision_guest() {
     local ip="$1"
-    local runner_url runner_archive
+    local runner_url runner_archive llvm_payload
 
     runner_archive="actions-runner-linux-arm64-${RUNNER_VERSION}.tar.gz"
     runner_url="https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/${runner_archive}"
+    llvm_payload="$(base64 < "$SCRIPT_DIR/tart-guest-llvm.sh" | tr -d '\n')"
 
     log "Provisioning guest: installing runner ${RUNNER_VERSION} and verifying KVM"
     ssh_guest "$ip" \
         "sudo RUNNER_DIR='${TART_GUEST_RUNNER_DIR}' RUNNER_URL='${runner_url}' \
-         RUNNER_ARCHIVE='${runner_archive}' GUEST_USER='${TART_GUEST_USER}' bash -s" <<'PROVISION'
+         RUNNER_ARCHIVE='${runner_archive}' GUEST_USER='${TART_GUEST_USER}' \
+         LLVM_PAYLOAD='${llvm_payload}' bash -s" <<'PROVISION'
 set -euo pipefail
 
 export DEBIAN_FRONTEND=noninteractive
@@ -205,21 +207,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
 apt-get install -y --no-install-recommends curl wget jq cpu-checker qemu-system-arm build-essential
 
-# Install LLVM/Clang 18 via the official llvm.sh helper. This provisioning shell
-# already runs as root, so no sudo is needed; wget (installed above) is required
-# both to fetch llvm.sh and by llvm.sh itself.
-#
-# Note: llvm.sh only honours the version argument (and "all") — it ignores any
-# trailing package names, so on its own it installs just clang/clangd/lld/lldb.
-# The clang-tools-extra tooling (clang-tidy, clang-format, clang-query, …) must
-# be installed explicitly from the apt.llvm.org repo that llvm.sh configures.
-cd /tmp
-wget https://apt.llvm.org/llvm.sh
-chmod +x ./llvm.sh
-./llvm.sh 18
-cd -
-apt-get install -y --no-install-recommends \
-    clang-tools-18 clang-tidy-18 clang-format-18
+printf '%s' "$LLVM_PAYLOAD" | base64 --decode | bash
 
 # Download and unpack the GitHub Actions runner (linux-arm64).
 install -d -m 0755 "$RUNNER_DIR"
@@ -326,6 +314,9 @@ main() {
     ip="$(tart_guest_ip "$TART_GOLDEN_IMAGE")"
     [ -n "$ip" ] || die "Rebooted guest has no IP address."
     wait_for_ssh "$ip" || die "Rebooted guest SSH did not become ready."
+    set_bake_stage "verifying LLVM 23"
+    ssh_guest "$ip" 'sudo bash -s -- verify' < "$SCRIPT_DIR/tart-guest-llvm.sh"
+    set_bake_stage "verifying guest memory policy"
     verify_guest_memory_policy "$ip"
 
     set_bake_stage "completed"

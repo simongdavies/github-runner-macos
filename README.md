@@ -440,7 +440,7 @@ sudo bash bootstrap-tart-runners.sh \
 For a repository, replace `--org your-org` with `--repo owner/repo`.
 
 Setup reuses an existing image. On a fresh install it creates `gha-ubuntu-kvm`,
-installs the runner, LLVM/Clang 18 tools, QEMU, build-essential and the local
+installs the runner, LLVM/Clang 23 tools, QEMU, build-essential and the local
 patched kernel. It generates a dedicated SSH key under
 `~/.config/github-runner-tart/` and disables password SSH after initial access
 with the base image's `admin`/`admin` credentials. Setup checks KVM **before**
@@ -481,13 +481,16 @@ bash tart-update-image.sh
 ```
 
 The updater copies the current image, upgrades its Ubuntu packages using APT,
-and installs the latest GitHub runner if needed. It verifies the runner download
-against its published checksum. Package updates are checked even if the runner
-is already current.
+installs LLVM/Clang 23 and its development files and extra tools, and installs
+the latest GitHub runner if needed. Use versioned commands such as `clang-23`
+and `llvm-config-23` to select LLVM 23. It verifies the runner download against
+its published checksum. Package updates are checked even if the runner is
+already current.
 
 Before using a changed image for new jobs, it reboots the VM and checks the runner
-version, KVM support and that the kernel has not changed. If a check fails, jobs
-keep using the previous image. If nothing changed, the extra copy is deleted.
+version, LLVM 23 tools, KVM support and that the kernel has not changed. If a
+check fails, jobs keep using the previous image. If nothing changed, the extra
+copy is deleted.
 These checks do not replace running a real workflow.
 
 Running jobs are not affected. The Mac needs enough memory and disk for one extra
@@ -672,7 +675,7 @@ golden-image or config-directory settings, these paths use those values instead.
 You still need to handle these separately:
 
 - **Kernel updates, including security fixes:** the updater keeps the patched kernel unchanged.
-- **Changing Ubuntu or LLVM versions:** it does not upgrade Ubuntu to another release or replace LLVM 18 with a newer major version.
+- **Changing Ubuntu versions:** it does not upgrade Ubuntu to another release.
 - **Mac software and manually installed guest tools:** it does not update macOS, Homebrew, Tart or guest software installed without APT.
 - **Skipped packages:** packages marked "hold" are left alone. Updates that would remove another package are also skipped; check the logs for these.
 

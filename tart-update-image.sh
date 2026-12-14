@@ -13,7 +13,7 @@ while [ "$#" -gt 0 ]; do
             ;;
         -h | --help)
             echo "Usage: bash tart-update-image.sh [--golden-image <name>]"
-            echo "Updates guest packages and the Actions runner; preserves the installed kernel."
+            echo "Updates guest packages, LLVM/Clang 23 and the Actions runner; preserves the installed kernel."
             echo "Maintenance VM RAM: TART_UPDATE_MEMORY_MB (default 4096 MiB)."
             exit 0
             ;;
@@ -102,13 +102,15 @@ case "$policy_changed" in
     *) die "Invalid guest memory policy result: $policy_changed" ;;
 esac
 
+llvm_payload="$(base64 < "$SCRIPT_DIR/tart-guest-llvm.sh" | tr -d '\n')"
 update_result="$(
-    ssh_guest "$guest_ip" "sudo bash -s -- '$TART_GUEST_RUNNER_DIR' '$url' '$checksum' '$upgrade_runner'" <<'UPDATE'
+    ssh_guest "$guest_ip" "sudo bash -s -- '$TART_GUEST_RUNNER_DIR' '$url' '$checksum' '$upgrade_runner' '$llvm_payload'" <<'UPDATE'
 set -euo pipefail
 runner_dir="$1"
 runner_url="$2"
 checksum="$3"
 upgrade_runner="$4"
+llvm_payload="$5"
 [ ! -f "$runner_dir/.runner" ] || { echo "Refusing to update a registered image." >&2; exit 1; }
 work_dir="$(mktemp -d)"
 trap 'rm -rf "$work_dir"' EXIT
@@ -127,6 +129,7 @@ update_guest() {
     apt-get -o DPkg::Lock::Timeout=300 -o APT::Update::Error-Mode=any update
     apt-get -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confold \
         --with-new-pkgs --no-remove -y upgrade
+    printf '%s' "$llvm_payload" | base64 --decode | bash
 
     if [ "$upgrade_runner" = true ]; then
         owner="$(stat -c '%u:%g' "$runner_dir")"
@@ -155,6 +158,7 @@ case "$update_result" in
             log "Guest memory policy changed; reboot validation is required."
         else
             verify_guest_memory_policy "$guest_ip"
+            ssh_guest "$guest_ip" 'sudo bash -s -- verify' < "$SCRIPT_DIR/tart-guest-llvm.sh"
             ssh_guest "$guest_ip" 'test -c /dev/kvm && kvm-ok'
             log "Runner ${version} and guest packages are current; no image promoted."
             with_image_state_lock prune_runner_images_locked
@@ -176,6 +180,7 @@ installed="$(ssh_guest "$guest_ip" "'${TART_GUEST_RUNNER_DIR}/bin/Runner.Listene
 updated_kernel="$(ssh_guest "$guest_ip" 'uname -r')"
 [ "$updated_kernel" = "$original_kernel" ] || die "Candidate kernel changed: $original_kernel -> $updated_kernel"
 ssh_guest "$guest_ip" 'test -c /dev/kvm && kvm-ok'
+ssh_guest "$guest_ip" 'sudo bash -s -- verify' < "$SCRIPT_DIR/tart-guest-llvm.sh"
 verify_guest_memory_policy "$guest_ip"
 stop_guest "$candidate" "$guest_ip"
 wait "$tart_pid" 2>/dev/null || true
@@ -185,5 +190,5 @@ tart set "$candidate" --memory "$original_memory"
 with_image_state_lock select_runner_image_locked "$candidate"
 promoted=true
 candidate=""
-log "Promoted validated guest packages, memory policy and runner ${version}; kernel ${original_kernel} preserved."
+log "Promoted validated guest packages, LLVM/Clang 23, memory policy and runner ${version}; kernel ${original_kernel} preserved."
 with_image_state_lock prune_runner_images_locked

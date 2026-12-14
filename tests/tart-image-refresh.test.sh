@@ -16,6 +16,7 @@ export TEST_FAIL_PRUNE=0
 export TART_UPDATE_MEMORY_MB=4096 TEST_IMAGE_MEMORY=8192
 export TEST_FAIL_SET_MEMORY="" TEST_BAD_MEMORY_CONFIG=0
 export TEST_POLICY_CHANGED=false TEST_POLICY_FAIL=0 TEST_POLICY_VERIFY_FAIL=0
+export TEST_LLVM_INSTALLED=1 TEST_FAIL_LLVM_INSTALL=0 TEST_FAIL_LLVM_VERIFY=0
 export TEST_ARCHIVE="$TEST_ROOT/runner.tar.gz"
 mkdir -p "$TEST_ROOT/archive/bin" "$TEST_ROOT/guest-template/bin"
 cat >"$TEST_ROOT/archive/bin/Runner.Listener" <<'LISTENER'
@@ -52,6 +53,9 @@ case "$command_name" in
         else
             output="${*: -1}"
             cp "$TEST_ARCHIVE" "$output"
+            if [[ "$*" == *https://apt.llvm.org/llvm.sh* ]]; then
+                printf '[ "$1" = 23 ]\n' > "$output"
+            fi
             if [ "$TEST_CORRUPT_ARCHIVE" = 1 ]; then printf 'corrupt' >> "$output"; fi
         fi
         ;;
@@ -61,6 +65,7 @@ case "$command_name" in
                 rm -rf "$TEST_ROOT/guest"
                 cp -R "$TEST_ROOT/guest-template" "$TEST_ROOT/guest"
                 rm -f "$TEST_ROOT/updated" "$TEST_ROOT/packages-upgraded"
+                rm -f "$TEST_ROOT/llvm-installed"
                 printf '%s\n' "$TEST_IMAGE_MEMORY" > "$TEST_ROOT/guest-memory"
                 ;;
             get)
@@ -106,6 +111,9 @@ case "$command_name" in
             'sudo /usr/local/libexec/tart-guest-memory verify')
                 [ "$TEST_POLICY_VERIFY_FAIL" = 0 ] || exit 1
                 ;;
+            'sudo bash -s -- verify')
+                bash -s -- verify
+                ;;
             *"test ! -f "*)
                 [ ! -f "$TEST_ROOT/guest/.runner" ]
                 ;;
@@ -119,7 +127,8 @@ case "$command_name" in
                 runner_url="${guest_arguments[5]//\'/}"
                 checksum="${guest_arguments[6]//\'/}"
                 upgrade_runner="${guest_arguments[7]//\'/}"
-                bash "$TEST_ROOT/guest-update.sh" "$TEST_ROOT/guest" "$runner_url" "$checksum" "$upgrade_runner"
+                llvm_payload="${guest_arguments[8]//\'/}"
+                bash "$TEST_ROOT/guest-update.sh" "$TEST_ROOT/guest" "$runner_url" "$checksum" "$upgrade_runner" "$llvm_payload"
                 touch "$TEST_ROOT/updated"
                 ;;
             'uname -r')
@@ -142,6 +151,10 @@ case "$command_name" in
         echo 1000:1000
         ;;
     apt-get)
+        if [[ " $* " == *' install '* ]] && [[ " $* " == *' llvm-23 '* ]]; then
+            [ "$TEST_FAIL_LLVM_INSTALL" = 0 ] || exit 1
+            touch "$TEST_ROOT/llvm-installed"
+        fi
         if [[ " $* " == *' upgrade '* ]]; then
             [ "$TEST_FAIL_PACKAGES" = 0 ] || exit 1
             [ "$TEST_PACKAGE_UPDATE" = 0 ] || touch "$TEST_ROOT/packages-upgraded"
@@ -149,12 +162,29 @@ case "$command_name" in
         ;;
     apt-mark) exit 0 ;;
     dpkg-query)
-        if [[ "$*" == *'Status-Status'* ]]; then
+        if [[ "${*: -1}" == clang-23 ]]; then
+            [ "$TEST_LLVM_INSTALLED" = 1 ] || [ -f "$TEST_ROOT/llvm-installed" ] || exit 1
+            echo 23.1.0
+        elif [[ "$*" == *'Status-Status'* ]]; then
             printf 'linux-image-7.0.0-28-vmid5 installed\nlinux-headers-7.0.0-28-vmid5 installed\ncurl installed\n'
-        elif [ -f "$TEST_ROOT/packages-upgraded" ]; then
-            printf 'curl=2\nlinux-image-7.0.0-28-vmid5=1\n'
         else
-            printf 'curl=1\nlinux-image-7.0.0-28-vmid5=1\n'
+            if [ -f "$TEST_ROOT/packages-upgraded" ]; then
+                printf 'curl=2\n'
+            else
+                printf 'curl=1\n'
+            fi
+            printf 'linux-image-7.0.0-28-vmid5=1\n'
+            if [ "$TEST_LLVM_INSTALLED" = 1 ] || [ -f "$TEST_ROOT/llvm-installed" ]; then
+                printf 'clang-23=23.1.0\n'
+            fi
+        fi
+        ;;
+    llvm-config-23 | clang-23 | clangd-23 | ld.lld-23 | lldb-23 | clang-query-23 | clang-tidy-23 | clang-format-23)
+        [ "$TEST_LLVM_INSTALLED" = 1 ] || [ -f "$TEST_ROOT/llvm-installed" ] || exit 1
+        if [ "$TEST_FAIL_LLVM_VERIFY" = 1 ] && [ -f "$TEST_ROOT/updated" ]; then
+            echo 'version 18.1.0'
+        else
+            echo 'version 23.1.0'
         fi
         ;;
     plutil)
@@ -186,7 +216,7 @@ PLIST
 esac
 MOCK
 chmod +x "$TEST_ROOT/bin/mock"
-for command_name in curl tart ssh pkill openssl dscl id chown stat plutil launchctl defaults apt-get apt-mark dpkg-query; do
+for command_name in curl tart ssh pkill openssl dscl id chown stat plutil launchctl defaults apt-get apt-mark dpkg-query llvm-config-23 clang-23 clangd-23 ld.lld-23 lldb-23 clang-query-23 clang-tidy-23 clang-format-23; do
     ln -s mock "$TEST_ROOT/bin/$command_name"
 done
 
@@ -293,6 +323,33 @@ run_refresh
 [ "$(cat "$pointer")" = "$promoted" ]
 assert_contains "$TEST_LOG" 'tart <delete>'
 echo 'PASS: no package or runner changes means no image promotion'
+
+: >"$TEST_LOG"
+export TEST_LLVM_INSTALLED=0
+run_refresh
+[ "$(cat "$pointer")" != "$promoted" ]
+promoted="$(cat "$pointer")"
+assert_contains "$TEST_LOG" '<https://apt.llvm.org/llvm.sh>'
+assert_contains "$TEST_LOG" '<llvm-23> <llvm-23-dev> <clang-23>'
+assert_contains "$TEST_LOG" '<sudo bash -s -- verify>'
+[ "$(grep -c '^maintenance-boot-memory <4096>$' "$TEST_LOG")" -eq 2 ]
+echo 'PASS: LLVM-only migration installs version 23 and promotes after reboot'
+
+export TEST_FAIL_LLVM_INSTALL=1
+if run_refresh >"$TEST_ROOT/llvm-failure-output" 2>&1; then
+    echo 'FAIL: LLVM installation failure accepted'
+    exit 1
+fi
+[ "$(cat "$pointer")" = "$promoted" ]
+export TEST_LLVM_INSTALLED=1 TEST_FAIL_LLVM_INSTALL=0 TEST_FAIL_LLVM_VERIFY=1
+export TEST_PACKAGE_UPDATE=1
+if run_refresh >"$TEST_ROOT/llvm-failure-output" 2>&1; then
+    echo 'FAIL: incorrect LLVM version after reboot accepted'
+    exit 1
+fi
+[ "$(cat "$pointer")" = "$promoted" ]
+export TEST_FAIL_LLVM_VERIFY=0 TEST_PACKAGE_UPDATE=0
+echo 'PASS: failed LLVM installation or reboot verification prevents promotion'
 
 : >"$TEST_LOG"
 export TEST_POLICY_CHANGED=true
